@@ -111,6 +111,39 @@ class LocalStore:
             and os.path.isfile(os.path.join(directory, name))
         }
 
+    def node_disk_bytes(self, node_id: str) -> int:
+        """节点 blobs 目录下全部文件（含残留 .part）的字节数，用于估算可腾空间。"""
+        self.require_node(node_id)
+        total = 0
+        for name in os.listdir(self.node_dirs[node_id]):
+            path = os.path.join(self.node_dirs[node_id], name)
+            if os.path.isfile(path):
+                total += os.path.getsize(path)
+        return total
+
+    def blob_size(self, holder: str, digest: str) -> int | None:
+        """层文件大小；不存在返回 None。"""
+        path = self._blob_path(holder, digest)
+        return os.path.getsize(path) if os.path.isfile(path) else None
+
+    def delete_blob(self, holder: str, digest: str) -> int:
+        """删除 holder 上的层文件，返回实际释放的字节数；文件不存在返回 0。"""
+        path = self._blob_path(holder, digest)
+        if not os.path.isfile(path):
+            return 0
+        size = os.path.getsize(path)
+        os.remove(path)
+        return size
+
+    def stale_parts(self, node_id: str) -> list[str]:
+        """节点上残留的 ``*.part`` 文件名（未完成传输的临时文件）。"""
+        self.require_node(node_id)
+        return [
+            name
+            for name in os.listdir(self.node_dirs[node_id])
+            if name.endswith(".part")
+        ]
+
     # ---------- 传输 ----------
 
     def transfer(

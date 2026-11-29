@@ -13,6 +13,7 @@
 │   ├── node-0/blobs/<sha256>    # 4 个模拟节点（PREHEAT_NODE_COUNT 可调，1..4）
 │   ├── node-1/blobs/...
 │   └── ...
+├── reclaim/order.json           # 磁盘回收回退单（持久化，重启可继续）
 └── samples.json                 # 启动时生成的样例目录（层清单 + 可直接提交的请求体）
 ```
 
@@ -46,8 +47,51 @@
 | POST | `/api/v1/rounds/retry` | 重试当前轮；空体 `{}` 表示普通重试，也可再带 `interrupt` |
 | GET | `/api/v1/status` | 各节点备齐/缺层情况、各来源实发与剩余额度、尝试记录 |
 | GET | `/api/v1/samples` | 样例层清单与 4 组可直接复制提交的请求体 |
-| POST | `/api/v1/admin/reset?wipe_registry=false` | 清空节点（加参数连仓库一起清并自动重建样例） |
+| POST | `/api/v1/admin/reset?wipe_registry=false` | 清空节点（加参数连仓库一起清并自动重建样例）；会破坏有效回退单时整次拒绝（409） |
 | GET | `/health` | 健康检查；交互式文档在 `/docs` |
+
+### 磁盘回收 / 回退单
+
+给新版镜像腾磁盘，同时保留一条回退到旧版的路。接口：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/v1/reclaim/orders` | 提交目标节点、旧版层清单、至少腾出的字节数、回退方向/链路/来源额度；可 `dry_run` 试算 |
+| GET | `/api/v1/reclaim/orders/current` | 查看当前（最近一张）回退单，含实际已删层文件字节数 |
+| GET | `/api/v1/reclaim/orders/{id}` | 按 ID 查询回退单（重启后仍可查） |
+| POST | `/api/v1/reclaim/orders/{id}/cleanup` | 继续清理剩余候选层 |
+| POST | `/api/v1/reclaim/orders/{id}/rollback` | 凭单恢复旧层，返回各来源本次实发字节；成功即结单 |
+| POST | `/api/v1/reclaim/orders/{id}/cancel` | 取消有效单（已删层不自动恢复） |
+
+开单请求体示例：
+
+```json
+{
+  "target_node": "node-0",
+  "old_layers": [{"digest": "sha256:…", "size": 128}, …],
+  "required_free_bytes": 512,
+  "rollback_direction": "node_to_node",
+  "rollback_caps": {"registry": 0, "node-0": 0, "node-1": 1396, "node-2": 0, "node-3": 0},
+  "rollback_blocked_links": [["node-2", "node-0"]],
+  "dry_run": false
+}
+```
+
+规则：
+
+* **只在目标节点已通过校验的旧层中选待删文件**（非旧版层、未校验层一律不碰）。
+* 枚举删除子集，取“腾出字节最少”的方案；要求删除字节数 ≥ `required_free_bytes`，
+  且删除后剩余副本仍能在回退方向/链路限制/各来源额度内把旧版全部重新备到目标节点。
+  **任一条件不满足就不开单、不删任何文件**，`accepted=false` 并在 `blocked_reason` 说明。
+* 一次只保留一张有效（`open`）单：重复提交同一请求幂等返回原单，不同请求返回 409。
+* 开单后按方案真实删除，`deleted_bytes` 是**实际删除的层文件字节数**（单调累计）。
+* 删到一半重启：订单持久化在 `<data_dir>/reclaim/order.json`，重启后原单仍可查询、
+  继续清理或回退；若在“删文件/记账”之间崩溃，启动按文件缺失补记账。
+* 凭单回退复用预热传输与额度记账：返回 `sources`（累计）与 `sent_this_call`（本次）；
+  支持回退途中断流并再次续传。目标节点备齐旧版即结单，结单后拒绝清理/再次回退。
+* 原清空接口若会让有效单无法回退，则整次拒绝（409，`reset_blocked_by_order`），
+  不删除任何文件。
+
 
 提交请求体示例：
 
@@ -82,8 +126,11 @@ python3 -m pip install --target=.pylibs -r requirements.txt
 PYTHONPATH=.pylibs:. PREHEAT_DATA_DIR=./run-data \
   python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
-# 一键演示四个场景（直达 / 中转 / 无解 / 中断重试）
+# 一键演示四个预热场景（直达 / 中转 / 无解 / 中断重试）
 bash scripts/demo.sh
+
+# 一键演示磁盘回收 + 回退单
+bash scripts/reclaim_demo.sh
 
 # 测试
 PYTHONPATH=.pylibs:. python3 -m pytest
@@ -107,6 +154,22 @@ PYTHONPATH=.pylibs:. python3 -m pytest
    重试返回 `infeasible`、不传文件、记账保持 50 不重复扣。
 6. **校验类错误**：非法摘要 / 超过 5 层 → 422；未知节点、字节数与仓库不符、无活动轮次重试 → 400。
 
+### 磁盘回收 + 回退单（scripts/reclaim_demo.sh 实跑）
+
+先把旧版 5 层预热到 node-0 与 node-1（各 1396 字节），再要求从 node-0 腾出 512 字节，
+回退只允许 `node_to_node` 且只有 node-1 有 1396 字节额度：
+
+1. **dry_run**：`accepted=true`，试算待删 512 字节，回退计划 `node-1 → node-0` 一笔；磁盘无变化、无落单。
+2. **真实开单**：`order_id=1`，`deleted_bytes=512`、`remaining_free_bytes=0`；
+   node-0 只删掉了 512 的那一层，其余 4 层保留。
+3. **第二张不同的单**：HTTP 409 `order_conflict`（一次只保留一张有效单）。
+4. **清空节点**：HTTP 409 `reset_blocked_by_order`，未删除任何文件。
+5. **凭单回退**：`status=completed`，`sent_this_call.node-1=512`，旧层回到 node-0，旧版重新备齐。
+6. **结单**：状态 `rolled_back`、`deleted_bytes=512`；再清理返回 409 `order_closed`。
+
+另外用真实进程验证过：开单后杀掉服务再启动，原单仍可查询（`deleted_bytes` 不变），
+继续回退成功；以及“删文件后未记账就崩溃”的场景，重启启动核对会按文件缺失补记账。
+
 ## 7. 已实现行为清单
 
 - [x] 本地目录模拟 1 个仓库 + 最多 4 节点，内容寻址 blob
@@ -119,7 +182,12 @@ PYTHONPATH=.pylibs:. python3 -m pytest
 - [x] 任意一笔传输可模拟发 N 字节后中断，半成品丢弃、已发字节照计
 - [x] 重试保留已校验层、按剩余额度重新规划，尝试历史完整保留
 - [x] 状态查询：备齐情况、逐层 present/缺失原因、各来源 cap/sent/remaining
-- [x] `/docs` Swagger 交互、`/health`、管理重置、docker compose、12 条 pytest 用例
+- [x] 磁盘回收：只在目标节点已验旧层中选待删文件，腾够且回退有解才开单删除
+- [x] 回退单：可查询实际删除字节、继续清理、凭单回退并返回各来源实发字节、成功结单
+- [x] 一次只保留一张有效单（相同请求幂等，不同请求 409）
+- [x] 订单持久化：删到一半重启仍可查询/清理/恢复；崩溃后按文件缺失补记账
+- [x] 清空接口在会破坏有效单回退时整次拒绝（409），不删任何文件
+- [x] `/docs` Swagger 交互、`/health`、管理重置、docker compose、29 条 pytest 用例
 
 ## 8. 待补项 / 已知简化
 
@@ -130,3 +198,5 @@ PYTHONPATH=.pylibs:. python3 -m pytest
 - [ ] 规划器为通用 DFS，未做最小化总字节/最短完成时间等优化目标（当前优先最短传输数）
 - [ ] 无鉴权与多租户隔离，`/api/v1/admin/reset` 目前裸露，生产需加认证
 - [ ] 节点数、层数量超过当前上限（4 节点 / 5 层）时需重新评估搜索复杂度
+- [ ] 免回退单的删除子集为精确枚举（≤31 种组合），层数上限提高后需换更聪明的搜索
+- [ ] 快乐路径未做磁盘真实容量探测，腾出字节按文件大小计，不含文件系统块开销

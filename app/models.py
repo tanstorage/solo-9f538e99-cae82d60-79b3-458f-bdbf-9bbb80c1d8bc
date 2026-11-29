@@ -26,6 +26,35 @@ def normalize_digest(value: str) -> str:
     return value.removeprefix("sha256:")
 
 
+def check_caps_dict(v: dict[str, int]) -> dict[str, int]:
+    """校验各来源发送额度字典（预热轮次与回退单共用）。"""
+    if not v:
+        raise ValueError("caps 至少要包含 registry")
+    for key, cap in v.items():
+        if not re.fullmatch(r"registry|node-[0-3]", key):
+            raise ValueError(f"caps 键非法: {key!r}，应为 registry 或 node-0..node-3")
+        if cap < 0:
+            raise ValueError(f"{key} 的 cap 不能为负")
+    if "registry" not in v:
+        raise ValueError("caps 必须包含 registry 的发送上限")
+    return v
+
+
+def check_blocked_links(v: list[list[str]] | None) -> list[list[str]] | None:
+    """校验链路黑名单（预热轮次与回退单共用）。"""
+    if v is None:
+        return None
+    for link in v:
+        if len(link) != 2:
+            raise ValueError("blocked_links 每项必须是 [source, destination]")
+        source, destination = link
+        if not re.fullmatch(r"registry|node-[0-3]", source):
+            raise ValueError(f"blocked_links 来源非法: {source!r}")
+        if not re.fullmatch(r"node-[0-3]", destination):
+            raise ValueError(f"blocked_links 目标非法: {destination!r}（仓库不能作为目标）")
+    return v
+
+
 class LayerSpec(BaseModel):
     """待预热的一个镜像层。"""
 
@@ -81,31 +110,12 @@ class RoundRequest(BaseModel):
     @field_validator("caps")
     @classmethod
     def _check_caps(cls, v: dict[str, int]) -> dict[str, int]:
-        if not v:
-            raise ValueError("caps 至少要包含 registry")
-        for key, cap in v.items():
-            if not re.fullmatch(r"registry|node-[0-3]", key):
-                raise ValueError(f"caps 键非法: {key!r}，应为 registry 或 node-0..node-3")
-            if cap < 0:
-                raise ValueError(f"{key} 的 cap 不能为负")
-        if "registry" not in v:
-            raise ValueError("caps 必须包含 registry 的发送上限")
-        return v
+        return check_caps_dict(v)
 
     @field_validator("blocked_links")
     @classmethod
     def _check_links(cls, v: list[list[str]] | None) -> list[list[str]] | None:
-        if v is None:
-            return None
-        for link in v:
-            if len(link) != 2:
-                raise ValueError("blocked_links 每项必须是 [source, destination]")
-            source, destination = link
-            if not re.fullmatch(r"registry|node-[0-3]", source):
-                raise ValueError(f"blocked_links 来源非法: {source!r}")
-            if not re.fullmatch(r"node-[0-3]", destination):
-                raise ValueError(f"blocked_links 目标非法: {destination!r}（仓库不能作为目标）")
-        return v
+        return check_blocked_links(v)
 
 
 class LayerInfo(BaseModel):
@@ -170,3 +180,147 @@ class StatusResponse(BaseModel):
     nodes: list[NodeStatus]
     sources: dict[str, SourceUsage]
     attempts: list[AttemptReport]
+
+
+# ---------------------------------------------------------------------------
+# 磁盘回收 + 回退单（旧版层清理）
+# ---------------------------------------------------------------------------
+
+
+class ReclaimRequest(BaseModel):
+    """为部署新版镜像腾磁盘，同时保证旧版仍可回退。
+
+    提交目标节点、旧版层清单、至少需要腾出的字节数，以及回退（旧版重新备齐）
+    允许的传输方向、链路限制与各来源发送额度。服务只在**目标节点已通过校验的旧层**
+    中挑选待删文件；删除后既腾够空间、剩余副本又能在额度内把旧版层全部重新备到
+    目标节点时，才会开一张有效回退单并执行删除。
+    """
+
+    target_node: NodeId = Field(..., description="要腾磁盘的节点，如 node-0")
+    old_layers: list[LayerSpec] = Field(
+        ..., min_length=1, max_length=MAX_LAYERS, description="旧版镜像的层清单（至多 5 层）"
+    )
+    required_free_bytes: int = Field(
+        ..., ge=1, description="至少要腾出的磁盘字节数"
+    )
+    rollback_direction: Direction = Field(
+        "both",
+        description="回退时的传输方向：registry_to_node / node_to_node / both",
+    )
+    rollback_caps: dict[str, int] = Field(
+        ...,
+        description="回退时各来源可发送的字节上限，键为 registry 或 node-x，值 >= 0",
+    )
+    rollback_blocked_links: list[list[str]] | None = Field(
+        None, description="回退时的链路黑名单，每项为 [source, destination]"
+    )
+    dry_run: bool = Field(
+        False, description="仅试算，不落单也不删除；用于预览能否腾够且可回退"
+    )
+
+    @field_validator("old_layers")
+    @classmethod
+    def _unique_layers(cls, v: list[LayerSpec]) -> list[LayerSpec]:
+        digests = [layer.digest for layer in v]
+        if len(set(digests)) != len(digests):
+            raise ValueError("old_layers 中存在重复 digest")
+        return v
+
+    @field_validator("rollback_caps")
+    @classmethod
+    def _check_caps(cls, v: dict[str, int]) -> dict[str, int]:
+        return check_caps_dict(v)
+
+    @field_validator("rollback_blocked_links")
+    @classmethod
+    def _check_links(cls, v: list[list[str]] | None) -> list[list[str]] | None:
+        return check_blocked_links(v)
+
+
+class CandidateLayer(BaseModel):
+    """目标节点上一个通过校验的旧层（回退单的候选删除对象）。"""
+
+    digest: str
+    size: int
+    deleted: bool = Field(..., description="当前是否已从目标节点实际删除")
+    required_by_rollback: bool = Field(
+        ..., description="删掉后是否仍需靠回退补回（目标是回退目的地时为 True）"
+    )
+    deletable: bool = Field(..., description="是否仍在待删列表内")
+    reason: str | None = Field(None, description="不可删或未选中的原因")
+
+
+class ReclaimPlanView(BaseModel):
+    """删除后旧版重新备齐所需的回退传输序列（不实际执行）。"""
+
+    transfers: list[PlanTransferView]
+    sources: dict[str, SourceUsage] = Field(
+        ..., description="按回退额度试算的各来源用量（尚未真正发送）"
+    )
+    feasible: bool = Field(..., description="删除后剩余副本与额度是否仍能备齐旧版")
+    reason: str | None = None
+
+
+class ReclaimOrderView(BaseModel):
+    """一张回退单的完整视图。"""
+
+    order_id: int
+    status: Literal["open", "rolled_back", "cancelled"]
+    target_node: str
+    old_layers: list[LayerSpec]
+    required_free_bytes: int
+    deleted_bytes: int = Field(..., description="已实际删除的层文件字节数")
+    remaining_free_bytes: int = Field(..., description="还差多少字节才达到 required_free_bytes")
+    rollback_direction: Direction
+    rollback_caps: dict[str, int]
+    rollback_blocked_links: list[list[str]] | None = None
+    candidates: list[CandidateLayer]
+    pending_digests: list[str] = Field(..., description="尚未删除的层摘要")
+    plan: ReclaimPlanView
+    created_at: str
+    updated_at: str
+    note: str | None = None
+
+
+class ReclaimOrderResponse(BaseModel):
+    """开单结果：dry_run 时不落单；开单成功或幂等返回既有单。"""
+
+    accepted: bool
+    dry_run: bool
+    order: ReclaimOrderView | None = None
+    blocked_reason: str | None = Field(None, description="不能开单（无解/已被现有单占用等）的原因")
+
+
+class ReclaimCleanupResponse(BaseModel):
+    order: ReclaimOrderView
+    deleted_digests: list[str]
+    deleted_bytes: int
+
+
+class RollbackTransferView(BaseModel):
+    index: int
+    source: str
+    destination: str
+    digest: str
+    size: int
+    bytes_sent: int
+    status: Literal["completed", "interrupted"]
+
+
+class RollbackResult(BaseModel):
+    """凭回退单恢复旧层的结果。成功即结单，回退单不再可清理。"""
+
+    order_id: int
+    status: Literal["completed", "interrupted", "infeasible"]
+    feasible: bool
+    target_node: str
+    transfers: list[RollbackTransferView]
+    sources: dict[str, SourceUsage] = Field(
+        ..., description="各来源本次实发字节（含中断已发字节）"
+    )
+    sent_this_call: dict[str, int] = Field(
+        ..., description="本次回退调用各来源新发出的字节（中断时含半成品）"
+    )
+    missing_layers: list[str] = Field(..., description="目标节点仍未备齐的旧层摘要")
+    order: ReclaimOrderView
+    note: str | None = None
