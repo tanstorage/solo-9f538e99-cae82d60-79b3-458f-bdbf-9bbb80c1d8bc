@@ -1,0 +1,169 @@
+{
+  "layers": [
+    {
+      "digest": "96ec823f01a93df6b183e238f313285182073cdc843d5975c9ee04a60b274d8f",
+      "size": 128
+    },
+    {
+      "digest": "914f81d5681235c71a048ac5f7ba06bd0f76ae9f472147e6ecc92a0833389587",
+      "size": 200
+    },
+    {
+      "digest": "4f930151d21190e2351b62042eafe9f78813ebcfc26a551a3e80d62a994cd564",
+      "size": 256
+    },
+    {
+      "digest": "f5dcfff085c7f1aefd88def87dc5499f5b0fba97868eeb826814eec0fd1767f5",
+      "size": 300
+    },
+    {
+      "digest": "eed259715aa8ccfcb27b95832cdd112af08fdc7abf8bb53aecde44b24fdcb513",
+      "size": 512
+    }
+  ],
+  "requests": {
+    "1_direct": {
+      "layers": [
+        {
+          "digest": "96ec823f01a93df6b183e238f313285182073cdc843d5975c9ee04a60b274d8f",
+          "size": 128
+        },
+        {
+          "digest": "914f81d5681235c71a048ac5f7ba06bd0f76ae9f472147e6ecc92a0833389587",
+          "size": 200
+        },
+        {
+          "digest": "4f930151d21190e2351b62042eafe9f78813ebcfc26a551a3e80d62a994cd564",
+          "size": 256
+        },
+        {
+          "digest": "f5dcfff085c7f1aefd88def87dc5499f5b0fba97868eeb826814eec0fd1767f5",
+          "size": 300
+        },
+        {
+          "digest": "eed259715aa8ccfcb27b95832cdd112af08fdc7abf8bb53aecde44b24fdcb513",
+          "size": 512
+        }
+      ],
+      "target_node": "node-0",
+      "direction": "both",
+      "caps": {
+        "registry": 1496,
+        "node-0": 0,
+        "node-1": 0,
+        "node-2": 0,
+        "node-3": 0
+      }
+    },
+    "2_relay": {
+      "layers": [
+        {
+          "digest": "96ec823f01a93df6b183e238f313285182073cdc843d5975c9ee04a60b274d8f",
+          "size": 128
+        },
+        {
+          "digest": "914f81d5681235c71a048ac5f7ba06bd0f76ae9f472147e6ecc92a0833389587",
+          "size": 200
+        },
+        {
+          "digest": "4f930151d21190e2351b62042eafe9f78813ebcfc26a551a3e80d62a994cd564",
+          "size": 256
+        },
+        {
+          "digest": "f5dcfff085c7f1aefd88def87dc5499f5b0fba97868eeb826814eec0fd1767f5",
+          "size": 300
+        },
+        {
+          "digest": "eed259715aa8ccfcb27b95832cdd112af08fdc7abf8bb53aecde44b24fdcb513",
+          "size": 512
+        }
+      ],
+      "target_node": "node-0",
+      "direction": "both",
+      "caps": {
+        "registry": 1396,
+        "node-0": 0,
+        "node-1": 1396,
+        "node-2": 0,
+        "node-3": 0
+      },
+      "blocked_links": [
+        [
+          "registry",
+          "node-0"
+        ]
+      ]
+    },
+    "3_infeasible": {
+      "layers": [
+        {
+          "digest": "96ec823f01a93df6b183e238f313285182073cdc843d5975c9ee04a60b274d8f",
+          "size": 128
+        },
+        {
+          "digest": "914f81d5681235c71a048ac5f7ba06bd0f76ae9f472147e6ecc92a0833389587",
+          "size": 200
+        },
+        {
+          "digest": "4f930151d21190e2351b62042eafe9f78813ebcfc26a551a3e80d62a994cd564",
+          "size": 256
+        },
+        {
+          "digest": "f5dcfff085c7f1aefd88def87dc5499f5b0fba97868eeb826814eec0fd1767f5",
+          "size": 300
+        },
+        {
+          "digest": "eed259715aa8ccfcb27b95832cdd112af08fdc7abf8bb53aecde44b24fdcb513",
+          "size": 512
+        }
+      ],
+      "target_node": "node-0",
+      "direction": "both",
+      "caps": {
+        "registry": 511,
+        "node-0": 0,
+        "node-1": 10,
+        "node-2": 0,
+        "node-3": 0
+      }
+    },
+    "4_interrupt": {
+      "layers": [
+        {
+          "digest": "96ec823f01a93df6b183e238f313285182073cdc843d5975c9ee04a60b274d8f",
+          "size": 128
+        },
+        {
+          "digest": "914f81d5681235c71a048ac5f7ba06bd0f76ae9f472147e6ecc92a0833389587",
+          "size": 200
+        },
+        {
+          "digest": "4f930151d21190e2351b62042eafe9f78813ebcfc26a551a3e80d62a994cd564",
+          "size": 256
+        },
+        {
+          "digest": "f5dcfff085c7f1aefd88def87dc5499f5b0fba97868eeb826814eec0fd1767f5",
+          "size": 300
+        },
+        {
+          "digest": "eed259715aa8ccfcb27b95832cdd112af08fdc7abf8bb53aecde44b24fdcb513",
+          "size": 512
+        }
+      ],
+      "target_node": "node-0",
+      "direction": "both",
+      "caps": {
+        "registry": 1496,
+        "node-0": 0,
+        "node-1": 0,
+        "node-2": 0,
+        "node-3": 0
+      },
+      "interrupt": {
+        "transfer_index": 0,
+        "fail_after_bytes": 50
+      }
+    }
+  },
+  "retry_body": {}
+}

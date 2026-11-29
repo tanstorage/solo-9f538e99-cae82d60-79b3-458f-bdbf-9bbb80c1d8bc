@@ -1,0 +1,16 @@
+services:
+  preheat:
+    build: .
+    image: preheat-service:1.0.0
+    container_name: preheat-service
+    ports:
+      - "8000:8000"
+    environment:
+      PREHEAT_DATA_DIR: /data
+      PREHEAT_NODE_COUNT: "4"
+    volumes:
+      - preheat-data:/data
+    restart: unless-stopped
+
+volumes:
+  preheat-data:

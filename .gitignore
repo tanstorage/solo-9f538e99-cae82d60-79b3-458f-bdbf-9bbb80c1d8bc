@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pylibs/
+*.egg-info/
+
+# 本地运行的数据目录（容器内 /data 的宿主机映射）
+run-data/
+data/
+*.part
+
+# 工具
+.pytest_cache/
+.coverage

@@ -1,0 +1,14 @@
+.git
+.venv
+.pylibs
+__pycache__
+*.pyc
+.pytest_cache
+run-data
+data
+tests
+scripts
+*.md
+pytest.ini
+.gitignore
+.dockerignore
